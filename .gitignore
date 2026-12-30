@@ -1,0 +1,38 @@
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+.pytest_cache/
+backend/.env
+
+# Node / Frontend
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env
+frontend/.env.local
+next-env.d.ts
+*.tsbuildinfo
+
+# Local database and uploaded/generated runtime files
+storage/*.db
+storage/*.db-journal
+storage/*.db-wal
+storage/*.db-shm
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/exports/*
+!storage/exports/.gitkeep
+storage/chroma/*
+!storage/chroma/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
