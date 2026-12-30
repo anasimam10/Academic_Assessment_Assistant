@@ -118,6 +118,40 @@ class ExamBlueprintResponse(BaseModel):
     updated_at: datetime
 
 
+class BlueprintItemEdit(BaseModel):
+    label: str = Field(default="Q1", min_length=1, max_length=64)
+    clo_code: str = Field(default="", max_length=32)
+    topic: str | None = Field(default=None, max_length=300)
+    difficulty: str | None = Field(default="Medium", max_length=32)
+    marks: float = Field(gt=0)
+
+
+class BlueprintSectionEdit(BaseModel):
+    section_name: str = Field(min_length=1, max_length=200)
+    question_type: str = Field(min_length=1, max_length=32)
+    question_count: int = Field(ge=0, le=100)
+    marks_per_question: float = Field(ge=0)
+    total_marks: float = Field(ge=0)
+    items: list[BlueprintItemEdit] = Field(default_factory=list)
+
+
+class BlueprintContentEdit(BaseModel):
+    summary: str | None = Field(default=None, max_length=4000)
+    sections: list[BlueprintSectionEdit] = Field(default_factory=list)
+    difficulty_notes: str | None = Field(default=None, max_length=4000)
+    recommendations: list[str] = Field(default_factory=list)
+
+
+class BlueprintUpdateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    total_marks: float = Field(gt=0, le=500)
+    duration_minutes: int = Field(default=120, ge=15, le=360)
+    difficulty: DifficultyLiteral = "Mixed"
+    selected_clos: list[str] = Field(default_factory=list)
+    topics_text: str | None = Field(default=None, max_length=3000)
+    blueprint: BlueprintContentEdit
+
+
 class BlueprintStatusUpdateRequest(BaseModel):
     status: BlueprintStatusLiteral
 
@@ -155,6 +189,41 @@ class ExamPaperResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class ExamPaperMCQEdit(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    options: list[str] = Field(default_factory=list)
+    correct_answer: str = Field(default="", max_length=20)
+    explanation: str | None = Field(default=None, max_length=4000)
+    marks: float = Field(gt=0)
+    clo_code: str | None = Field(default=None, max_length=32)
+    difficulty: str | None = Field(default="Medium", max_length=32)
+
+
+class ExamPaperTextQuestionEdit(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    answer_key: str | None = Field(default=None, max_length=8000)
+    marking_scheme: str | None = Field(default=None, max_length=8000)
+    marks: float = Field(gt=0)
+    clo_code: str | None = Field(default=None, max_length=32)
+    difficulty: str | None = Field(default="Medium", max_length=32)
+
+
+class ExamPaperSectionsEdit(BaseModel):
+    instructions: str | None = Field(default=None, max_length=4000)
+    mcqs: list[ExamPaperMCQEdit] = Field(default_factory=list)
+    short_questions: list[ExamPaperTextQuestionEdit] = Field(default_factory=list)
+    long_questions: list[ExamPaperTextQuestionEdit] = Field(default_factory=list)
+
+
+class ExamPaperUpdateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    total_marks: float = Field(gt=0, le=500)
+    duration_minutes: int = Field(default=120, ge=15, le=360)
+    difficulty: DifficultyLiteral = "Mixed"
+    instructions: str | None = Field(default=None, max_length=4000)
+    sections: ExamPaperSectionsEdit
 
 
 class ExamPaperStatusUpdateRequest(BaseModel):

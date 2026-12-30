@@ -41,6 +41,7 @@ from app.schemas.instructor_modules import (
     AssignmentStatusUpdateRequest,
     BlueprintGenerateRequest,
     BlueprintStatusUpdateRequest,
+    BlueprintUpdateRequest,
     CLOAnalyzeRequest,
     CLOAnalyzeResponse,
     CLOApplyRequest,
@@ -49,6 +50,7 @@ from app.schemas.instructor_modules import (
     ExamPaperGenerateRequest,
     ExamPaperResponse,
     ExamPaperStatusUpdateRequest,
+    ExamPaperUpdateRequest,
     PaperCheckReportResponse,
     PaperCheckTextRequest,
     RubricCriterion,
@@ -70,6 +72,7 @@ from app.services.instructor_workflows import (
     generate_assignment_and_rubric,
     generate_exam_blueprint,
     generate_exam_paper,
+    validate_blueprint_structure,
     validate_exam_paper_structure,
 )
 
@@ -493,6 +496,66 @@ def create_generated_blueprint(
     return _serialize_blueprint(row)
 
 
+@router.put("/blueprints/{blueprint_id}", response_model=ExamBlueprintResponse)
+def update_blueprint(
+    blueprint_id: int,
+    payload: BlueprintUpdateRequest,
+    current_user: User = Depends(require_instructor),
+    db: Session = Depends(get_db),
+) -> ExamBlueprintResponse:
+    bp = (
+        db.query(ExamBlueprint)
+        .options(joinedload(ExamBlueprint.course))
+        .filter(ExamBlueprint.id == blueprint_id)
+        .first()
+    )
+    if not bp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Blueprint not found.")
+    assert_course_owner(bp.course, current_user)
+
+    selected_clos = [c.strip().upper() for c in payload.selected_clos if c.strip()]
+    if not selected_clos:
+        selected_clos = json.loads(bp.selected_clos_json or "[]")
+
+    blueprint_data = payload.blueprint.model_dump()
+    for sec in blueprint_data.get("sections") or []:
+        sec["section_name"] = str(sec.get("section_name") or "").strip()
+        sec["question_type"] = str(sec.get("question_type") or "unspecified").strip().lower()
+        items = sec.get("items") or []
+        if items:
+            sec["question_count"] = len(items)
+            sec["total_marks"] = round(sum(float(i.get("marks") or 0) for i in items), 2)
+            sec["marks_per_question"] = (
+                round(sec["total_marks"] / len(items), 2) if len(items) > 0 else 0.0
+            )
+        else:
+            sec["total_marks"] = round(
+                float(sec.get("total_marks") or (int(sec.get("question_count") or 0) * float(sec.get("marks_per_question") or 0))),
+                2,
+            )
+
+    # Preserve any extra top-level metadata keys if not explicitly supplied
+    existing_bp = json.loads(bp.blueprint_json or "{}")
+    if blueprint_data.get("summary") is None and existing_bp.get("summary") is not None:
+        blueprint_data["summary"] = existing_bp.get("summary")
+    if blueprint_data.get("difficulty_notes") is None and existing_bp.get("difficulty_notes") is not None:
+        blueprint_data["difficulty_notes"] = existing_bp.get("difficulty_notes")
+
+    validation = validate_blueprint_structure(blueprint_data, payload.total_marks, selected_clos)
+
+    bp.title = payload.title.strip()
+    bp.total_marks = payload.total_marks
+    bp.duration_minutes = payload.duration_minutes
+    bp.difficulty = payload.difficulty
+    bp.selected_clos_json = json.dumps(selected_clos)
+    bp.topics_text = (payload.topics_text.strip() or None) if payload.topics_text else None
+    bp.blueprint_json = json.dumps(blueprint_data, ensure_ascii=False)
+    bp.validation_json = json.dumps(validation, ensure_ascii=False)
+    db.commit()
+    db.refresh(bp)
+    return _serialize_blueprint(bp)
+
+
 @router.patch("/blueprints/{blueprint_id}/status", response_model=ExamBlueprintResponse)
 def update_blueprint_status(
     blueprint_id: int,
@@ -634,6 +697,67 @@ def create_generated_exam_paper(
     db.commit()
     db.refresh(paper)
     paper.course = course
+    return _serialize_exam_paper(paper)
+
+
+@router.put("/exam-papers/{paper_id}", response_model=ExamPaperResponse)
+def update_exam_paper(
+    paper_id: int,
+    payload: ExamPaperUpdateRequest,
+    current_user: User = Depends(require_instructor),
+    db: Session = Depends(get_db),
+) -> ExamPaperResponse:
+    paper = (
+        db.query(ExamPaper)
+        .options(joinedload(ExamPaper.course))
+        .filter(ExamPaper.id == paper_id)
+        .first()
+    )
+    if not paper:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam paper not found.")
+    assert_course_owner(paper.course, current_user)
+
+    sections_data = payload.sections.model_dump()
+    instructions = (
+        payload.instructions.strip()
+        if payload.instructions is not None
+        else (sections_data.get("instructions") or "").strip()
+    )
+    sections_data["instructions"] = instructions
+
+    # Clean option whitespace while keeping non-empty ordering
+    for mcq in sections_data.get("mcqs") or []:
+        mcq["question"] = str(mcq.get("question") or "").strip()
+        mcq["options"] = [str(opt).strip() for opt in (mcq.get("options") or [])]
+        mcq["correct_answer"] = str(mcq.get("correct_answer") or "").strip().upper()
+        if mcq.get("clo_code"):
+            mcq["clo_code"] = str(mcq["clo_code"]).strip().upper()
+    for key in ("short_questions", "long_questions"):
+        for q in sections_data.get(key) or []:
+            q["question"] = str(q.get("question") or "").strip()
+            if q.get("clo_code"):
+                q["clo_code"] = str(q["clo_code"]).strip().upper()
+
+    required_clos: list[str] = []
+    if paper.blueprint_id is not None:
+        bp = db.query(ExamBlueprint).filter(ExamBlueprint.id == paper.blueprint_id).first()
+        if bp:
+            required_clos = json.loads(bp.selected_clos_json or "[]")
+    if not required_clos:
+        course_clos = db.query(CLO).filter(CLO.course_id == paper.course_id).all()
+        required_clos = [c.code.strip().upper() for c in course_clos]
+
+    validation = validate_exam_paper_structure(sections_data, payload.total_marks, required_clos)
+
+    paper.title = payload.title.strip()
+    paper.total_marks = payload.total_marks
+    paper.duration_minutes = payload.duration_minutes
+    paper.difficulty = payload.difficulty
+    paper.instructions = instructions or None
+    paper.sections_json = json.dumps(sections_data, ensure_ascii=False)
+    paper.validation_json = json.dumps(validation, ensure_ascii=False)
+    db.commit()
+    db.refresh(paper)
     return _serialize_exam_paper(paper)
 
 

@@ -350,6 +350,32 @@ export function ExamBlueprintModule({ courseId }: { courseId: number }) {
   const [longCount, setLongCount] = useState(2);
   const [longMarks, setLongMarks] = useState(10);
   const [generating, setGenerating] = useState(false);
+  const [editingBpId, setEditingBpId] = useState<number | null>(null);
+  const [bpDraft, setBpDraft] = useState<{
+    title: string;
+    total_marks: number;
+    duration_minutes: number;
+    difficulty: ExamDifficulty;
+    selected_clos: string[];
+    topics_text: string;
+    summary: string;
+    difficulty_notes: string;
+    sections: Array<{
+      section_name: string;
+      question_type: string;
+      question_count: number;
+      marks_per_question: number;
+      total_marks: number;
+      items: Array<{
+        label: string;
+        clo_code: string;
+        topic: string;
+        difficulty: string;
+        marks: number;
+      }>;
+    }>;
+  } | null>(null);
+  const [savingBp, setSavingBp] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadData = useCallback(async () => {
@@ -422,7 +448,94 @@ export function ExamBlueprintModule({ courseId }: { courseId: number }) {
   async function handleDelete(bp: ExamBlueprintResponse) {
     if (!window.confirm(`Delete blueprint "${bp.title}"?`)) return;
     await apiFetch(`/api/blueprints/${bp.id}`, { method: "DELETE" });
+    if (editingBpId === bp.id) {
+      setEditingBpId(null);
+      setBpDraft(null);
+    }
     await loadData();
+  }
+
+  function startEditBp(bp: ExamBlueprintResponse) {
+    setNotice(null);
+    setEditingBpId(bp.id);
+    setBpDraft({
+      title: bp.title,
+      total_marks: bp.total_marks,
+      duration_minutes: bp.duration_minutes,
+      difficulty: (bp.difficulty as ExamDifficulty) || "Mixed",
+      selected_clos: [...(bp.selected_clos || [])],
+      topics_text: bp.topics_text || "",
+      summary: bp.blueprint.summary || "",
+      difficulty_notes: bp.blueprint.difficulty_notes || "",
+      sections: (bp.blueprint.sections || []).map((s) => ({
+        section_name: s.section_name,
+        question_type: s.question_type || "short",
+        question_count: s.question_count ?? (s.items?.length || 0),
+        marks_per_question: s.marks_per_question ?? 0,
+        total_marks: s.total_marks ?? 0,
+        items: (s.items || []).map((it) => ({
+          label: it.label || "Q",
+          clo_code: it.clo_code || "",
+          topic: it.topic || "",
+          difficulty: it.difficulty || "Medium",
+          marks: Number(it.marks) || 1,
+        })),
+      })),
+    });
+  }
+
+  function cancelEditBp() {
+    setEditingBpId(null);
+    setBpDraft(null);
+  }
+
+  async function handleSaveBp(e: FormEvent, bpId: number) {
+    e.preventDefault();
+    if (!bpDraft) return;
+    setSavingBp(true);
+    setNotice(null);
+    try {
+      await apiFetch<ExamBlueprintResponse>(`/api/blueprints/${bpId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title: bpDraft.title.trim(),
+          total_marks: Number(bpDraft.total_marks),
+          duration_minutes: Number(bpDraft.duration_minutes),
+          difficulty: bpDraft.difficulty,
+          selected_clos: bpDraft.selected_clos,
+          topics_text: bpDraft.topics_text.trim() || null,
+          blueprint: {
+            summary: bpDraft.summary.trim() || null,
+            difficulty_notes: bpDraft.difficulty_notes.trim() || null,
+            sections: bpDraft.sections.map((s) => ({
+              section_name: s.section_name.trim() || "Section",
+              question_type: s.question_type.trim() || "short",
+              question_count: s.items.length > 0 ? s.items.length : Number(s.question_count),
+              marks_per_question: Number(s.marks_per_question) || 0,
+              total_marks:
+                s.items.length > 0
+                  ? s.items.reduce((acc, it) => acc + (Number(it.marks) || 0), 0)
+                  : Number(s.total_marks) || Number(s.question_count) * Number(s.marks_per_question),
+              items: s.items.map((it) => ({
+                label: it.label.trim() || "Q",
+                clo_code: it.clo_code.trim().toUpperCase(),
+                topic: it.topic.trim() || null,
+                difficulty: it.difficulty.trim() || "Medium",
+                marks: Math.max(0.5, Number(it.marks) || 1),
+              })),
+            })),
+          },
+        }),
+      });
+      setNotice({ type: "success", text: "Blueprint updated and re-validated." });
+      setEditingBpId(null);
+      setBpDraft(null);
+      await loadData();
+    } catch (err) {
+      setNotice({ type: "error", text: err instanceof Error ? err.message : "Failed to save blueprint." });
+    } finally {
+      setSavingBp(false);
+    }
   }
 
   return (
@@ -538,7 +651,19 @@ export function ExamBlueprintModule({ courseId }: { courseId: number }) {
         {blueprints.length === 0 ? (
           <p className="rounded-md border border-border bg-surface p-5 text-xs text-muted">No blueprints generated yet for this course.</p>
         ) : (
-          blueprints.map((bp) => (
+          blueprints.map((bp) => {
+            const isEditing = editingBpId === bp.id && bpDraft !== null;
+            const draftSum = isEditing
+              ? bpDraft.sections.reduce(
+                  (acc, s) =>
+                    acc +
+                    (s.items.length > 0
+                      ? s.items.reduce((ia, it) => ia + (Number(it.marks) || 0), 0)
+                      : Number(s.total_marks) || 0),
+                  0
+                )
+              : 0;
+            return (
             <div key={bp.id} className="space-y-3 rounded-md border border-border bg-surface p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -551,6 +676,15 @@ export function ExamBlueprintModule({ courseId }: { courseId: number }) {
                   <span className={`rounded-sm px-2 py-0.5 font-medium capitalize ${bp.status === "approved" ? "bg-accent-soft text-accent" : "bg-sidebar text-muted"}`}>
                     {bp.status}
                   </span>
+                  {!isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => startEditBp(bp)}
+                      className="rounded-sm border border-accent px-2.5 py-1 text-accent hover:bg-accent-soft"
+                    >
+                      Edit
+                    </button>
+                  )}
                   <button type="button" onClick={() => toggleStatus(bp)} className="rounded-sm border border-border px-2.5 py-1 hover:border-charcoal">
                     {bp.status === "approved" ? "Move to Draft" : "Approve Blueprint"}
                   </button>
@@ -558,38 +692,362 @@ export function ExamBlueprintModule({ courseId }: { courseId: number }) {
                 </div>
               </div>
 
-              <ValidationSummary data={bp.validation} />
+              {isEditing ? (
+                <form onSubmit={(e) => handleSaveBp(e, bp.id)} className="space-y-4 border-t border-border pt-3 text-xs">
+                  <div className="grid gap-3 sm:grid-cols-4">
+                    <label className="sm:col-span-2">
+                      <span className="font-medium text-charcoal">Blueprint Title *</span>
+                      <input
+                        required
+                        value={bpDraft.title}
+                        onChange={(e) => setBpDraft({ ...bpDraft, title: e.target.value })}
+                        className={inputCls}
+                      />
+                    </label>
+                    <label>
+                      <span className="font-medium text-charcoal">Total Marks *</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={0.5}
+                        required
+                        value={bpDraft.total_marks}
+                        onChange={(e) => setBpDraft({ ...bpDraft, total_marks: Number(e.target.value) })}
+                        className={inputCls}
+                      />
+                    </label>
+                    <label>
+                      <span className="font-medium text-charcoal">Duration (min)</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={360}
+                        required
+                        value={bpDraft.duration_minutes}
+                        onChange={(e) => setBpDraft({ ...bpDraft, duration_minutes: Number(e.target.value) })}
+                        className={inputCls}
+                      />
+                    </label>
+                  </div>
 
-              {bp.blueprint.summary && <p className="text-xs text-muted">{bp.blueprint.summary}</p>}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label>
+                      <span className="font-medium text-charcoal">Difficulty</span>
+                      <select
+                        value={bpDraft.difficulty}
+                        onChange={(e) => setBpDraft({ ...bpDraft, difficulty: e.target.value as ExamDifficulty })}
+                        className={inputCls}
+                      >
+                        <option value="Medium">Medium</option>
+                        <option value="Hard">Hard</option>
+                        <option value="Mixed">Mixed</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span className="font-medium text-charcoal">Topics Focus</span>
+                      <input
+                        value={bpDraft.topics_text}
+                        onChange={(e) => setBpDraft({ ...bpDraft, topics_text: e.target.value })}
+                        className={inputCls}
+                      />
+                    </label>
+                  </div>
 
-              {bp.blueprint.sections && bp.blueprint.sections.length > 0 && (
-                <div className="overflow-x-auto rounded-sm border border-border">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-border bg-sidebar uppercase text-muted">
-                      <tr>
-                        <th className="px-3 py-2">Section</th>
-                        <th className="px-3 py-2">Type</th>
-                        <th className="px-3 py-2">Questions</th>
-                        <th className="px-3 py-2">Marks Each</th>
-                        <th className="px-3 py-2">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {bp.blueprint.sections.map((s, idx) => (
-                        <tr key={idx}>
-                          <td className="px-3 py-2 font-medium">{s.section_name}</td>
-                          <td className="px-3 py-2 uppercase">{s.question_type}</td>
-                          <td className="px-3 py-2">{s.question_count}</td>
-                          <td className="px-3 py-2">{s.marks_per_question}</td>
-                          <td className="px-3 py-2 font-medium">{s.total_marks}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                  <label className="block">
+                    <span className="font-medium text-charcoal">Summary</span>
+                    <textarea
+                      rows={2}
+                      value={bpDraft.summary}
+                      onChange={(e) => setBpDraft({ ...bpDraft, summary: e.target.value })}
+                      className={inputCls}
+                    />
+                  </label>
+
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-charcoal">Blueprint Sections ({bpDraft.sections.length})</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBpDraft({
+                            ...bpDraft,
+                            sections: [
+                              ...bpDraft.sections,
+                              {
+                                section_name: `Section ${String.fromCharCode(65 + bpDraft.sections.length)}`,
+                                question_type: "short",
+                                question_count: 1,
+                                marks_per_question: 5,
+                                total_marks: 5,
+                                items: [{ label: `Q${bpDraft.sections.length + 1}`, clo_code: clos[0]?.code || "CLO-1", topic: "", difficulty: "Medium", marks: 5 }],
+                              },
+                            ],
+                          })
+                        }
+                        className="rounded-sm border border-accent px-2.5 py-1 text-accent hover:bg-accent-soft"
+                      >
+                        + Add Section
+                      </button>
+                    </div>
+
+                    {bpDraft.sections.map((sec, sIdx) => (
+                      <div key={sIdx} className="space-y-2 rounded-sm border border-border bg-canvas p-3">
+                        <div className="grid gap-2 sm:grid-cols-6">
+                          <label className="sm:col-span-2">
+                            <span className="text-[11px] font-medium text-muted">Section Name</span>
+                            <input
+                              required
+                              value={sec.section_name}
+                              onChange={(e) => {
+                                const next = [...bpDraft.sections];
+                                next[sIdx] = { ...sec, section_name: e.target.value };
+                                setBpDraft({ ...bpDraft, sections: next });
+                              }}
+                              className={inputCls}
+                            />
+                          </label>
+                          <label>
+                            <span className="text-[11px] font-medium text-muted">Type</span>
+                            <select
+                              value={sec.question_type}
+                              onChange={(e) => {
+                                const next = [...bpDraft.sections];
+                                next[sIdx] = { ...sec, question_type: e.target.value };
+                                setBpDraft({ ...bpDraft, sections: next });
+                              }}
+                              className={inputCls}
+                            >
+                              <option value="mcq">MCQ</option>
+                              <option value="short">Short</option>
+                              <option value="long">Long</option>
+                            </select>
+                          </label>
+                          <label>
+                            <span className="text-[11px] font-medium text-muted">Questions</span>
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={sec.items.length > 0}
+                              value={sec.items.length > 0 ? sec.items.length : sec.question_count}
+                              onChange={(e) => {
+                                const qc = Number(e.target.value);
+                                const next = [...bpDraft.sections];
+                                next[sIdx] = { ...sec, question_count: qc, total_marks: qc * Number(sec.marks_per_question || 0) };
+                                setBpDraft({ ...bpDraft, sections: next });
+                              }}
+                              className={inputCls}
+                            />
+                          </label>
+                          <label>
+                            <span className="text-[11px] font-medium text-muted">Marks Each</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              disabled={sec.items.length > 0}
+                              value={
+                                sec.items.length > 0
+                                  ? Math.round((sec.items.reduce((a, it) => a + (Number(it.marks) || 0), 0) / sec.items.length) * 100) / 100
+                                  : sec.marks_per_question
+                              }
+                              onChange={(e) => {
+                                const mpq = Number(e.target.value);
+                                const next = [...bpDraft.sections];
+                                next[sIdx] = { ...sec, marks_per_question: mpq, total_marks: Number(sec.question_count || 0) * mpq };
+                                setBpDraft({ ...bpDraft, sections: next });
+                              }}
+                              className={inputCls}
+                            />
+                          </label>
+                          <div className="flex items-end justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBpDraft({
+                                  ...bpDraft,
+                                  sections: bpDraft.sections.filter((_, idx) => idx !== sIdx),
+                                })
+                              }
+                              className="px-2 py-2 text-terracotta hover:underline"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 border-t border-border/60 pt-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-muted">Question Slots ({sec.items.length})</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...bpDraft.sections];
+                                next[sIdx] = {
+                                  ...sec,
+                                  items: [
+                                    ...sec.items,
+                                    {
+                                      label: `Q${sec.items.length + 1}`,
+                                      clo_code: clos[0]?.code || "CLO-1",
+                                      topic: "",
+                                      difficulty: "Medium",
+                                      marks: Number(sec.marks_per_question) > 0 ? Number(sec.marks_per_question) : 2,
+                                    },
+                                  ],
+                                };
+                                setBpDraft({ ...bpDraft, sections: next });
+                              }}
+                              className="text-[11px] font-medium text-accent hover:underline"
+                            >
+                              + Add Slot
+                            </button>
+                          </div>
+
+                          {sec.items.map((it, iIdx) => (
+                            <div key={iIdx} className="grid gap-2 sm:grid-cols-12">
+                              <input
+                                value={it.label}
+                                placeholder="Label"
+                                onChange={(e) => {
+                                  const next = [...bpDraft.sections];
+                                  const items = [...sec.items];
+                                  items[iIdx] = { ...it, label: e.target.value };
+                                  next[sIdx] = { ...sec, items };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs sm:col-span-2"
+                              />
+                              <input
+                                value={it.clo_code}
+                                placeholder="CLO-1"
+                                onChange={(e) => {
+                                  const next = [...bpDraft.sections];
+                                  const items = [...sec.items];
+                                  items[iIdx] = { ...it, clo_code: e.target.value };
+                                  next[sIdx] = { ...sec, items };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs sm:col-span-2"
+                              />
+                              <input
+                                value={it.topic}
+                                placeholder="Topic"
+                                onChange={(e) => {
+                                  const next = [...bpDraft.sections];
+                                  const items = [...sec.items];
+                                  items[iIdx] = { ...it, topic: e.target.value };
+                                  next[sIdx] = { ...sec, items };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs sm:col-span-4"
+                              />
+                              <select
+                                value={it.difficulty}
+                                onChange={(e) => {
+                                  const next = [...bpDraft.sections];
+                                  const items = [...sec.items];
+                                  items[iIdx] = { ...it, difficulty: e.target.value };
+                                  next[sIdx] = { ...sec, items };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs sm:col-span-2"
+                              >
+                                <option value="Easy">Easy</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Hard">Hard</option>
+                              </select>
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                value={it.marks}
+                                onChange={(e) => {
+                                  const next = [...bpDraft.sections];
+                                  const items = [...sec.items];
+                                  items[iIdx] = { ...it, marks: Number(e.target.value) };
+                                  next[sIdx] = { ...sec, items };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs sm:col-span-1"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...bpDraft.sections];
+                                  next[sIdx] = { ...sec, items: sec.items.filter((_, idx) => idx !== iIdx) };
+                                  setBpDraft({ ...bpDraft, sections: next });
+                                }}
+                                className="text-center text-terracotta hover:underline sm:col-span-1"
+                                title="Remove slot"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                    <span className={Math.abs(draftSum - Number(bpDraft.total_marks)) < 1e-6 ? "text-accent" : "text-terracotta"}>
+                      Section marks sum: <strong>{Math.round(draftSum * 100) / 100}</strong> / {bpDraft.total_marks} marks
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={cancelEditBp}
+                        className="rounded-sm border border-border px-3 py-1.5 hover:border-charcoal"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingBp}
+                        className="rounded-sm bg-accent px-4 py-1.5 font-medium text-white hover:bg-accent-hover disabled:opacity-60"
+                      >
+                        {savingBp ? "Saving..." : "Save Changes"}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <ValidationSummary data={bp.validation} />
+
+                  {bp.blueprint.summary && <p className="text-xs text-muted">{bp.blueprint.summary}</p>}
+
+                  {bp.blueprint.sections && bp.blueprint.sections.length > 0 && (
+                    <div className="overflow-x-auto rounded-sm border border-border">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-border bg-sidebar uppercase text-muted">
+                          <tr>
+                            <th className="px-3 py-2">Section</th>
+                            <th className="px-3 py-2">Type</th>
+                            <th className="px-3 py-2">Questions</th>
+                            <th className="px-3 py-2">Marks Each</th>
+                            <th className="px-3 py-2">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {bp.blueprint.sections.map((s, idx) => (
+                            <tr key={idx}>
+                              <td className="px-3 py-2 font-medium">{s.section_name}</td>
+                              <td className="px-3 py-2 uppercase">{s.question_type}</td>
+                              <td className="px-3 py-2">{s.question_count}</td>
+                              <td className="px-3 py-2">{s.marks_per_question}</td>
+                              <td className="px-3 py-2 font-medium">{s.total_marks}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
               )}
             </div>
-          ))
+            );
+          })
         )}
       </section>
     </div>
@@ -612,6 +1070,40 @@ export function ExamPaperModule({ courseId }: { courseId: number }) {
   const [topics, setTopics] = useState("");
   const [generating, setGenerating] = useState(false);
   const [viewMode, setViewMode] = useState<Record<number, "paper" | "answer_key">>({});
+  const [editingPaperId, setEditingPaperId] = useState<number | null>(null);
+  const [paperDraft, setPaperDraft] = useState<{
+    title: string;
+    total_marks: number;
+    duration_minutes: number;
+    difficulty: ExamDifficulty;
+    instructions: string;
+    mcqs: Array<{
+      question: string;
+      options: string[];
+      correct_answer: string;
+      explanation: string;
+      marks: number;
+      clo_code: string;
+      difficulty: string;
+    }>;
+    short_questions: Array<{
+      question: string;
+      answer_key: string;
+      marking_scheme: string;
+      marks: number;
+      clo_code: string;
+      difficulty: string;
+    }>;
+    long_questions: Array<{
+      question: string;
+      answer_key: string;
+      marking_scheme: string;
+      marks: number;
+      clo_code: string;
+      difficulty: string;
+    }>;
+  } | null>(null);
+  const [savingPaper, setSavingPaper] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadData = useCallback(async () => {
@@ -659,7 +1151,108 @@ export function ExamPaperModule({ courseId }: { courseId: number }) {
   async function handleDelete(paper: ExamPaperResponse) {
     if (!window.confirm(`Delete exam paper "${paper.title}"?`)) return;
     await apiFetch(`/api/exam-papers/${paper.id}`, { method: "DELETE" });
+    if (editingPaperId === paper.id) {
+      setEditingPaperId(null);
+      setPaperDraft(null);
+    }
     await loadData();
+  }
+
+  function startEditPaper(paper: ExamPaperResponse) {
+    setNotice(null);
+    setEditingPaperId(paper.id);
+    setPaperDraft({
+      title: paper.title,
+      total_marks: paper.total_marks,
+      duration_minutes: paper.duration_minutes,
+      difficulty: (paper.difficulty as ExamDifficulty) || "Mixed",
+      instructions: paper.instructions || paper.sections.instructions || "",
+      mcqs: (paper.sections.mcqs || []).map((q) => ({
+        question: q.question || "",
+        options: Array.isArray(q.options) && q.options.length > 0 ? [...q.options] : ["", "", "", ""],
+        correct_answer: q.correct_answer || "A",
+        explanation: q.explanation || "",
+        marks: Number(q.marks) || 1,
+        clo_code: q.clo_code || "",
+        difficulty: q.difficulty || "Medium",
+      })),
+      short_questions: (paper.sections.short_questions || []).map((q) => ({
+        question: q.question || "",
+        answer_key: q.answer_key || "",
+        marking_scheme: q.marking_scheme || "",
+        marks: Number(q.marks) || 5,
+        clo_code: q.clo_code || "",
+        difficulty: q.difficulty || "Medium",
+      })),
+      long_questions: (paper.sections.long_questions || []).map((q) => ({
+        question: q.question || "",
+        answer_key: q.answer_key || "",
+        marking_scheme: q.marking_scheme || "",
+        marks: Number(q.marks) || 10,
+        clo_code: q.clo_code || "",
+        difficulty: q.difficulty || "Medium",
+      })),
+    });
+  }
+
+  function cancelEditPaper() {
+    setEditingPaperId(null);
+    setPaperDraft(null);
+  }
+
+  async function handleSavePaper(e: FormEvent, paperId: number) {
+    e.preventDefault();
+    if (!paperDraft) return;
+    setSavingPaper(true);
+    setNotice(null);
+    try {
+      await apiFetch<ExamPaperResponse>(`/api/exam-papers/${paperId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title: paperDraft.title.trim(),
+          total_marks: Number(paperDraft.total_marks),
+          duration_minutes: Number(paperDraft.duration_minutes),
+          difficulty: paperDraft.difficulty,
+          instructions: paperDraft.instructions.trim() || null,
+          sections: {
+            instructions: paperDraft.instructions.trim() || null,
+            mcqs: paperDraft.mcqs.map((q) => ({
+              question: q.question.trim(),
+              options: q.options.map((o) => o.trim()),
+              correct_answer: q.correct_answer.trim().toUpperCase(),
+              explanation: q.explanation.trim() || null,
+              marks: Math.max(0.5, Number(q.marks) || 1),
+              clo_code: q.clo_code.trim().toUpperCase() || null,
+              difficulty: q.difficulty.trim() || "Medium",
+            })),
+            short_questions: paperDraft.short_questions.map((q) => ({
+              question: q.question.trim(),
+              answer_key: q.answer_key.trim() || null,
+              marking_scheme: q.marking_scheme.trim() || null,
+              marks: Math.max(0.5, Number(q.marks) || 1),
+              clo_code: q.clo_code.trim().toUpperCase() || null,
+              difficulty: q.difficulty.trim() || "Medium",
+            })),
+            long_questions: paperDraft.long_questions.map((q) => ({
+              question: q.question.trim(),
+              answer_key: q.answer_key.trim() || null,
+              marking_scheme: q.marking_scheme.trim() || null,
+              marks: Math.max(0.5, Number(q.marks) || 1),
+              clo_code: q.clo_code.trim().toUpperCase() || null,
+              difficulty: q.difficulty.trim() || "Medium",
+            })),
+          },
+        }),
+      });
+      setNotice({ type: "success", text: "Exam paper updated and re-validated. PDF/DOCX exports now reflect your edits." });
+      setEditingPaperId(null);
+      setPaperDraft(null);
+      await loadData();
+    } catch (err) {
+      setNotice({ type: "error", text: err instanceof Error ? err.message : "Failed to save exam paper." });
+    } finally {
+      setSavingPaper(false);
+    }
   }
 
   return (
@@ -732,6 +1325,12 @@ export function ExamPaperModule({ courseId }: { courseId: number }) {
             const mcqs = paper.sections.mcqs ?? [];
             const shortQs = paper.sections.short_questions ?? [];
             const longQs = paper.sections.long_questions ?? [];
+            const isEditing = editingPaperId === paper.id && paperDraft !== null;
+            const draftSum = isEditing
+              ? paperDraft.mcqs.reduce((a, q) => a + (Number(q.marks) || 0), 0) +
+                paperDraft.short_questions.reduce((a, q) => a + (Number(q.marks) || 0), 0) +
+                paperDraft.long_questions.reduce((a, q) => a + (Number(q.marks) || 0), 0)
+              : 0;
             return (
               <div key={paper.id} className="space-y-3 rounded-md border border-border bg-surface p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -742,6 +1341,15 @@ export function ExamPaperModule({ courseId }: { courseId: number }) {
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2 text-xs">
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => startEditPaper(paper)}
+                        className="rounded-sm border border-accent px-2.5 py-1 font-medium text-accent hover:bg-accent-soft"
+                      >
+                        Edit Paper
+                      </button>
+                    )}
                     <a href={getExamExportUrl(paper.id, "pdf", "paper")} className="rounded-sm bg-accent px-2.5 py-1 text-white hover:bg-accent-hover">Paper PDF</a>
                     <a href={getExamExportUrl(paper.id, "docx", "paper")} className="rounded-sm border border-accent px-2.5 py-1 text-accent hover:bg-accent-soft">Paper DOCX</a>
                     <a href={getExamExportUrl(paper.id, "pdf", "answer_key")} className="rounded-sm border border-border px-2.5 py-1 hover:border-charcoal">Key PDF</a>
@@ -750,79 +1358,560 @@ export function ExamPaperModule({ courseId }: { courseId: number }) {
                   </div>
                 </div>
 
-                <ValidationSummary data={paper.validation} />
+                {isEditing ? (
+                  <form onSubmit={(e) => handleSavePaper(e, paper.id)} className="space-y-5 border-t border-border pt-4 text-xs">
+                    <div className="grid gap-3 sm:grid-cols-4">
+                      <label className="sm:col-span-2">
+                        <span className="font-medium text-charcoal">Paper Title *</span>
+                        <input
+                          required
+                          value={paperDraft.title}
+                          onChange={(e) => setPaperDraft({ ...paperDraft, title: e.target.value })}
+                          className={inputCls}
+                        />
+                      </label>
+                      <label>
+                        <span className="font-medium text-charcoal">Total Marks *</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={0.5}
+                          required
+                          value={paperDraft.total_marks}
+                          onChange={(e) => setPaperDraft({ ...paperDraft, total_marks: Number(e.target.value) })}
+                          className={inputCls}
+                        />
+                      </label>
+                      <label>
+                        <span className="font-medium text-charcoal">Duration (min) &amp; Difficulty</span>
+                        <div className="mt-1 flex gap-1.5">
+                          <input
+                            type="number"
+                            min={15}
+                            max={360}
+                            required
+                            value={paperDraft.duration_minutes}
+                            onChange={(e) => setPaperDraft({ ...paperDraft, duration_minutes: Number(e.target.value) })}
+                            className="w-1/2 rounded-sm border border-border bg-canvas px-2 py-2 text-sm"
+                          />
+                          <select
+                            value={paperDraft.difficulty}
+                            onChange={(e) => setPaperDraft({ ...paperDraft, difficulty: e.target.value as ExamDifficulty })}
+                            className="w-1/2 rounded-sm border border-border bg-canvas px-2 py-2 text-sm"
+                          >
+                            <option value="Medium">Medium</option>
+                            <option value="Hard">Hard</option>
+                            <option value="Mixed">Mixed</option>
+                          </select>
+                        </div>
+                      </label>
+                    </div>
 
-                <div className="flex gap-2 border-b border-border text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode((p) => ({ ...p, [paper.id]: "paper" }))}
-                    className={`border-b-2 px-3 py-1.5 font-medium ${mode === "paper" ? "border-accent text-accent" : "border-transparent text-muted"}`}
-                  >
-                    Question Paper
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode((p) => ({ ...p, [paper.id]: "answer_key" }))}
-                    className={`border-b-2 px-3 py-1.5 font-medium ${mode === "answer_key" ? "border-accent text-accent" : "border-transparent text-muted"}`}
-                  >
-                    Answer Key &amp; Marking Scheme
-                  </button>
-                </div>
+                    <label className="block">
+                      <span className="font-medium text-charcoal">General Instructions</span>
+                      <textarea
+                        rows={2}
+                        value={paperDraft.instructions}
+                        onChange={(e) => setPaperDraft({ ...paperDraft, instructions: e.target.value })}
+                        className={inputCls}
+                      />
+                    </label>
 
-                <div className="space-y-3 text-xs">
-                  {mcqs.length > 0 && (
-                    <div>
-                      <p className="font-semibold text-accent">Section A — MCQs ({mcqs.length})</p>
-                      <ul className="mt-1.5 space-y-2">
-                        {mcqs.map((q, i) => (
-                          <li key={i} className="rounded-sm bg-canvas p-2.5">
-                            <p className="font-medium text-charcoal">Q{i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
-                            <p className="mt-1 text-muted">{q.options.map((o, oi) => `${String.fromCharCode(65 + oi)}. ${o}`).join("   ")}</p>
-                            {mode === "answer_key" && (
-                              <p className="mt-1 text-accent"><strong>Answer: {q.correct_answer}</strong>{q.explanation ? ` — ${q.explanation}` : ""}</p>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {shortQs.length > 0 && (
-                    <div>
-                      <p className="font-semibold text-accent">Section B — Short Questions ({shortQs.length})</p>
-                      <ul className="mt-1.5 space-y-2">
-                        {shortQs.map((q, i) => (
-                          <li key={i} className="rounded-sm bg-canvas p-2.5">
-                            <p className="font-medium text-charcoal">Q{mcqs.length + i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
-                            {mode === "answer_key" && (
-                              <div className="mt-1 space-y-0.5 text-muted">
-                                {q.answer_key && <p><strong className="text-accent">Model Answer:</strong> {q.answer_key}</p>}
-                                {q.marking_scheme && <p><strong className="text-accent">Marking Scheme:</strong> {q.marking_scheme}</p>}
+                    {/* Section A — MCQs */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold text-accent">Section A — MCQs ({paperDraft.mcqs.length})</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPaperDraft({
+                              ...paperDraft,
+                              mcqs: [
+                                ...paperDraft.mcqs,
+                                {
+                                  question: "",
+                                  options: ["Option A", "Option B", "Option C", "Option D"],
+                                  correct_answer: "A",
+                                  explanation: "",
+                                  marks: 2,
+                                  clo_code: clos[0]?.code || "CLO-1",
+                                  difficulty: "Medium",
+                                },
+                              ],
+                            })
+                          }
+                          className="rounded-sm border border-accent px-2 py-0.5 text-accent hover:bg-accent-soft"
+                        >
+                          + Add MCQ
+                        </button>
+                      </div>
+                      {paperDraft.mcqs.map((q, idx) => (
+                        <div key={idx} className="space-y-2 rounded-sm border border-border bg-canvas p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-charcoal">Q{idx + 1}</span>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                required
+                                value={q.marks}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.mcqs];
+                                  next[idx] = { ...q, marks: Number(e.target.value) };
+                                  setPaperDraft({ ...paperDraft, mcqs: next });
+                                }}
+                                className="w-16 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="Marks"
+                              />
+                              <input
+                                value={q.clo_code}
+                                placeholder="CLO-1"
+                                onChange={(e) => {
+                                  const next = [...paperDraft.mcqs];
+                                  next[idx] = { ...q, clo_code: e.target.value };
+                                  setPaperDraft({ ...paperDraft, mcqs: next });
+                                }}
+                                className="w-20 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="CLO"
+                              />
+                              <select
+                                value={q.difficulty}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.mcqs];
+                                  next[idx] = { ...q, difficulty: e.target.value };
+                                  setPaperDraft({ ...paperDraft, mcqs: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                              >
+                                <option value="Easy">Easy</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Hard">Hard</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setPaperDraft({ ...paperDraft, mcqs: paperDraft.mcqs.filter((_, i) => i !== idx) })}
+                                className="text-terracotta hover:underline"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            required
+                            rows={2}
+                            placeholder="MCQ question text"
+                            value={q.question}
+                            onChange={(e) => {
+                              const next = [...paperDraft.mcqs];
+                              next[idx] = { ...q, question: e.target.value };
+                              setPaperDraft({ ...paperDraft, mcqs: next });
+                            }}
+                            className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                          />
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            {q.options.map((opt, oi) => (
+                              <div key={oi} className="flex items-center gap-1.5">
+                                <span className="w-4 font-semibold text-muted">{String.fromCharCode(65 + oi)}.</span>
+                                <input
+                                  value={opt}
+                                  placeholder={`Option ${String.fromCharCode(65 + oi)}`}
+                                  onChange={(e) => {
+                                    const next = [...paperDraft.mcqs];
+                                    const opts = [...q.options];
+                                    opts[oi] = e.target.value;
+                                    next[idx] = { ...q, options: opts };
+                                    setPaperDraft({ ...paperDraft, mcqs: next });
+                                  }}
+                                  className="w-full rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                />
                               </div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
+                            ))}
+                          </div>
+                          <div className="grid gap-2 sm:grid-cols-4">
+                            <label>
+                              <span className="text-[11px] text-muted">Correct Answer</span>
+                              <select
+                                value={q.correct_answer || "A"}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.mcqs];
+                                  next[idx] = { ...q, correct_answer: e.target.value };
+                                  setPaperDraft({ ...paperDraft, mcqs: next });
+                                }}
+                                className="mt-0.5 w-full rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                              >
+                                {q.options.map((_, oi) => {
+                                  const letter = String.fromCharCode(65 + oi);
+                                  return <option key={letter} value={letter}>{letter}</option>;
+                                })}
+                              </select>
+                            </label>
+                            <label className="sm:col-span-3">
+                              <span className="text-[11px] text-muted">Explanation (Answer Key)</span>
+                              <input
+                                value={q.explanation}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.mcqs];
+                                  next[idx] = { ...q, explanation: e.target.value };
+                                  setPaperDraft({ ...paperDraft, mcqs: next });
+                                }}
+                                className="mt-0.5 w-full rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                  {longQs.length > 0 && (
-                    <div>
-                      <p className="font-semibold text-accent">Section C — Long Questions ({longQs.length})</p>
-                      <ul className="mt-1.5 space-y-2">
-                        {longQs.map((q, i) => (
-                          <li key={i} className="rounded-sm bg-canvas p-2.5">
-                            <p className="font-medium text-charcoal">Q{mcqs.length + shortQs.length + i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
-                            {mode === "answer_key" && (
-                              <div className="mt-1 space-y-0.5 text-muted">
-                                {q.answer_key && <p><strong className="text-accent">Model Answer:</strong> {q.answer_key}</p>}
-                                {q.marking_scheme && <p><strong className="text-accent">Marking Scheme:</strong> {q.marking_scheme}</p>}
-                              </div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
+
+                    {/* Section B — Short Questions */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold text-accent">Section B — Short Questions ({paperDraft.short_questions.length})</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPaperDraft({
+                              ...paperDraft,
+                              short_questions: [
+                                ...paperDraft.short_questions,
+                                {
+                                  question: "",
+                                  answer_key: "",
+                                  marking_scheme: "",
+                                  marks: 5,
+                                  clo_code: clos[0]?.code || "CLO-1",
+                                  difficulty: "Medium",
+                                },
+                              ],
+                            })
+                          }
+                          className="rounded-sm border border-accent px-2 py-0.5 text-accent hover:bg-accent-soft"
+                        >
+                          + Add Short Question
+                        </button>
+                      </div>
+                      {paperDraft.short_questions.map((q, idx) => (
+                        <div key={idx} className="space-y-2 rounded-sm border border-border bg-canvas p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-charcoal">Q{paperDraft.mcqs.length + idx + 1}</span>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                required
+                                value={q.marks}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.short_questions];
+                                  next[idx] = { ...q, marks: Number(e.target.value) };
+                                  setPaperDraft({ ...paperDraft, short_questions: next });
+                                }}
+                                className="w-16 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="Marks"
+                              />
+                              <input
+                                value={q.clo_code}
+                                placeholder="CLO-1"
+                                onChange={(e) => {
+                                  const next = [...paperDraft.short_questions];
+                                  next[idx] = { ...q, clo_code: e.target.value };
+                                  setPaperDraft({ ...paperDraft, short_questions: next });
+                                }}
+                                className="w-20 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="CLO"
+                              />
+                              <select
+                                value={q.difficulty}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.short_questions];
+                                  next[idx] = { ...q, difficulty: e.target.value };
+                                  setPaperDraft({ ...paperDraft, short_questions: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                              >
+                                <option value="Easy">Easy</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Hard">Hard</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaperDraft({
+                                    ...paperDraft,
+                                    short_questions: paperDraft.short_questions.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="text-terracotta hover:underline"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            required
+                            rows={2}
+                            placeholder="Short question text"
+                            value={q.question}
+                            onChange={(e) => {
+                              const next = [...paperDraft.short_questions];
+                              next[idx] = { ...q, question: e.target.value };
+                              setPaperDraft({ ...paperDraft, short_questions: next });
+                            }}
+                            className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                          />
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <textarea
+                              rows={2}
+                              placeholder="Model answer (Key only)"
+                              value={q.answer_key}
+                              onChange={(e) => {
+                                const next = [...paperDraft.short_questions];
+                                next[idx] = { ...q, answer_key: e.target.value };
+                                setPaperDraft({ ...paperDraft, short_questions: next });
+                              }}
+                              className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                            />
+                            <textarea
+                              rows={2}
+                              placeholder="Marking scheme (Key only)"
+                              value={q.marking_scheme}
+                              onChange={(e) => {
+                                const next = [...paperDraft.short_questions];
+                                next[idx] = { ...q, marking_scheme: e.target.value };
+                                setPaperDraft({ ...paperDraft, short_questions: next });
+                              }}
+                              className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                </div>
+
+                    {/* Section C — Long Questions */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold text-accent">Section C — Long Questions ({paperDraft.long_questions.length})</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPaperDraft({
+                              ...paperDraft,
+                              long_questions: [
+                                ...paperDraft.long_questions,
+                                {
+                                  question: "",
+                                  answer_key: "",
+                                  marking_scheme: "",
+                                  marks: 10,
+                                  clo_code: clos[0]?.code || "CLO-1",
+                                  difficulty: "Medium",
+                                },
+                              ],
+                            })
+                          }
+                          className="rounded-sm border border-accent px-2 py-0.5 text-accent hover:bg-accent-soft"
+                        >
+                          + Add Long Question
+                        </button>
+                      </div>
+                      {paperDraft.long_questions.map((q, idx) => (
+                        <div key={idx} className="space-y-2 rounded-sm border border-border bg-canvas p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-charcoal">
+                              Q{paperDraft.mcqs.length + paperDraft.short_questions.length + idx + 1}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                required
+                                value={q.marks}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.long_questions];
+                                  next[idx] = { ...q, marks: Number(e.target.value) };
+                                  setPaperDraft({ ...paperDraft, long_questions: next });
+                                }}
+                                className="w-16 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="Marks"
+                              />
+                              <input
+                                value={q.clo_code}
+                                placeholder="CLO-1"
+                                onChange={(e) => {
+                                  const next = [...paperDraft.long_questions];
+                                  next[idx] = { ...q, clo_code: e.target.value };
+                                  setPaperDraft({ ...paperDraft, long_questions: next });
+                                }}
+                                className="w-20 rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                                title="CLO"
+                              />
+                              <select
+                                value={q.difficulty}
+                                onChange={(e) => {
+                                  const next = [...paperDraft.long_questions];
+                                  next[idx] = { ...q, difficulty: e.target.value };
+                                  setPaperDraft({ ...paperDraft, long_questions: next });
+                                }}
+                                className="rounded-sm border border-border bg-surface px-2 py-1 text-xs"
+                              >
+                                <option value="Easy">Easy</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Hard">Hard</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaperDraft({
+                                    ...paperDraft,
+                                    long_questions: paperDraft.long_questions.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="text-terracotta hover:underline"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            required
+                            rows={3}
+                            placeholder="Long question text"
+                            value={q.question}
+                            onChange={(e) => {
+                              const next = [...paperDraft.long_questions];
+                              next[idx] = { ...q, question: e.target.value };
+                              setPaperDraft({ ...paperDraft, long_questions: next });
+                            }}
+                            className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                          />
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <textarea
+                              rows={2}
+                              placeholder="Model answer (Key only)"
+                              value={q.answer_key}
+                              onChange={(e) => {
+                                const next = [...paperDraft.long_questions];
+                                next[idx] = { ...q, answer_key: e.target.value };
+                                setPaperDraft({ ...paperDraft, long_questions: next });
+                              }}
+                              className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                            />
+                            <textarea
+                              rows={2}
+                              placeholder="Marking scheme (Key only)"
+                              value={q.marking_scheme}
+                              onChange={(e) => {
+                                const next = [...paperDraft.long_questions];
+                                next[idx] = { ...q, marking_scheme: e.target.value };
+                                setPaperDraft({ ...paperDraft, long_questions: next });
+                              }}
+                              className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                      <span className={Math.abs(draftSum - Number(paperDraft.total_marks)) < 1e-6 ? "text-accent" : "text-terracotta"}>
+                        Edited questions sum: <strong>{Math.round(draftSum * 100) / 100}</strong> / {paperDraft.total_marks} marks
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelEditPaper}
+                          className="rounded-sm border border-border px-3 py-1.5 hover:border-charcoal"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingPaper}
+                          className="rounded-sm bg-accent px-4 py-1.5 font-medium text-white hover:bg-accent-hover disabled:opacity-60"
+                        >
+                          {savingPaper ? "Saving..." : "Save Changes"}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <ValidationSummary data={paper.validation} />
+
+                    <div className="flex gap-2 border-b border-border text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode((p) => ({ ...p, [paper.id]: "paper" }))}
+                        className={`border-b-2 px-3 py-1.5 font-medium ${mode === "paper" ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                      >
+                        Question Paper
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode((p) => ({ ...p, [paper.id]: "answer_key" }))}
+                        className={`border-b-2 px-3 py-1.5 font-medium ${mode === "answer_key" ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                      >
+                        Answer Key &amp; Marking Scheme
+                      </button>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      {mcqs.length > 0 && (
+                        <div>
+                          <p className="font-semibold text-accent">Section A — MCQs ({mcqs.length})</p>
+                          <ul className="mt-1.5 space-y-2">
+                            {mcqs.map((q, i) => (
+                              <li key={i} className="rounded-sm bg-canvas p-2.5">
+                                <p className="font-medium text-charcoal">Q{i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
+                                <p className="mt-1 text-muted">{q.options.map((o, oi) => `${String.fromCharCode(65 + oi)}. ${o}`).join("   ")}</p>
+                                {mode === "answer_key" && (
+                                  <p className="mt-1 text-accent"><strong>Answer: {q.correct_answer}</strong>{q.explanation ? ` — ${q.explanation}` : ""}</p>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {shortQs.length > 0 && (
+                        <div>
+                          <p className="font-semibold text-accent">Section B — Short Questions ({shortQs.length})</p>
+                          <ul className="mt-1.5 space-y-2">
+                            {shortQs.map((q, i) => (
+                              <li key={i} className="rounded-sm bg-canvas p-2.5">
+                                <p className="font-medium text-charcoal">Q{mcqs.length + i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
+                                {mode === "answer_key" && (
+                                  <div className="mt-1 space-y-0.5 text-muted">
+                                    {q.answer_key && <p><strong className="text-accent">Model Answer:</strong> {q.answer_key}</p>}
+                                    {q.marking_scheme && <p><strong className="text-accent">Marking Scheme:</strong> {q.marking_scheme}</p>}
+                                  </div>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {longQs.length > 0 && (
+                        <div>
+                          <p className="font-semibold text-accent">Section C — Long Questions ({longQs.length})</p>
+                          <ul className="mt-1.5 space-y-2">
+                            {longQs.map((q, i) => (
+                              <li key={i} className="rounded-sm bg-canvas p-2.5">
+                                <p className="font-medium text-charcoal">Q{mcqs.length + shortQs.length + i + 1}. {q.question} <span className="text-muted">[{q.marks}m{q.clo_code ? ` · ${q.clo_code}` : ""}]</span></p>
+                                {mode === "answer_key" && (
+                                  <div className="mt-1 space-y-0.5 text-muted">
+                                    {q.answer_key && <p><strong className="text-accent">Model Answer:</strong> {q.answer_key}</p>}
+                                    {q.marking_scheme && <p><strong className="text-accent">Marking Scheme:</strong> {q.marking_scheme}</p>}
+                                  </div>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })
